@@ -1,0 +1,25 @@
+{
+  "name": "portfolio-auto-cli",
+  "version": "1.0.0",
+  "description": "Local CLI to extract applied job applications from Glints, Jobstreet, and LinkedIn via an authenticated Chrome session and sync them to a Job Application Tracker API.",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "scripts": {
+    "help": "node src/help.js",
+    "pull": "node src/index.js",
+    "pull:fast": "node src/index.js --no-details",
+    "pull:refresh": "node src/index.js --refresh-details",
+    "pull:glints": "node src/index.js --source=glints",
+    "pull:linkedin": "node src/index.js --source=linkedin",
+    "pull:jobstreet": "node src/index.js --source=jobstreet",
+    "sync:dry": "node src/sync.js --dry-run",
+    "sync": "node src/sync.js --apply"
+  },
+  "dependencies": {
+    "puppeteer-core": "25.19.0"
+  }
+}
