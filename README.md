@@ -76,9 +76,31 @@ Jalankan `npm run help` kapan saja untuk melihat ringkasan perintah di terminal:
 ### Flag Tambahan
 
 ```bash
-node src/index.js --source=glints --no-details
-node src/index.js --refresh-details --ws=ws://127.0.0.1:9222/devtools/browser/...
-node src/sync.js --apply --no-translate
+node src/index.js pull --source=glints --no-details
+node src/index.js pull --refresh-details --ws=ws://127.0.0.1:9222/devtools/browser/...
+node src/index.js sync --apply --no-translate
+```
+
+---
+
+## Struktur Direktori
+
+```text
+src/
+├── index.js              # Entrypoint tunggal CLI (pull | sync | help)
+├── commands/
+│   ├── pull.js           # Orkestrasi pull, snapshot, dan diff
+│   └── sync.js           # Client Tracker API, anti-duplikat 3 lapis, POST/PATCH
+├── extractors/
+│   ├── glints.js         # Scraper Glints + JSON-LD JobPosting
+│   ├── jobstreet.js      # Scraper Jobstreet Indonesia + Apollo data
+│   └── linkedin.js       # Scraper LinkedIn Job Tracker
+└── lib/
+    ├── browser.js        # Koneksi Chrome CDP lokal (DevToolsActivePort)
+    ├── config.js         # Env loader, path terpusat, dan konstanta global
+    ├── gemini.js         # Terjemahan & format HTML deskripsi via Gemini API
+    ├── regions.js        # Loader/cache wilayah Kemendagri & pencocokan lokasi
+    └── shared.js         # Helper & normalizer bersama lintas modul
 ```
 
 ---

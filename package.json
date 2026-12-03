@@ -9,15 +9,15 @@
     "node": ">=22.12.0"
   },
   "scripts": {
-    "help": "node src/help.js",
-    "pull": "node src/index.js",
-    "pull:fast": "node src/index.js --no-details",
-    "pull:refresh": "node src/index.js --refresh-details",
-    "pull:glints": "node src/index.js --source=glints",
-    "pull:linkedin": "node src/index.js --source=linkedin",
-    "pull:jobstreet": "node src/index.js --source=jobstreet",
-    "sync:dry": "node src/sync.js --dry-run",
-    "sync": "node src/sync.js --apply"
+    "help": "node src/index.js help",
+    "pull": "node src/index.js pull",
+    "pull:fast": "node src/index.js pull --no-details",
+    "pull:refresh": "node src/index.js pull --refresh-details",
+    "pull:glints": "node src/index.js pull --source=glints",
+    "pull:linkedin": "node src/index.js pull --source=linkedin",
+    "pull:jobstreet": "node src/index.js pull --source=jobstreet",
+    "sync:dry": "node src/index.js sync --dry-run",
+    "sync": "node src/index.js sync --apply"
   },
   "dependencies": {
     "puppeteer-core": "25.19.0"

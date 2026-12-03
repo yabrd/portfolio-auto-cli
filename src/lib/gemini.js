@@ -1,7 +1,8 @@
+import { DEFAULT_GEMINI_MODEL, MAX_RICH_TEXT_LENGTH } from "./config.js";
+
 const GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta/models";
-const DEFAULT_GEMINI_MODEL = "gemini-flash-lite-latest";
 const GEMINI_TIMEOUT_MS = 30_000;
-const MAX_RICH_TEXT_LENGTH = 50_000;
+const MAX_INPUT_LENGTH = 20_000;
 
 const SYSTEM_PROMPT = [
   "Kamu adalah asisten perapihan deskripsi lowongan kerja untuk tracker lamaran berbahasa Indonesia.",
@@ -13,14 +14,7 @@ const SYSTEM_PROMPT = [
   "4. Kembalikan HANYA HTML mentah tanpa markdown code fence (jangan bungkus dengan ```html) dan tanpa penjelasan tambahan.",
 ].join("\n");
 
-const stripCodeFences = (raw) =>
-  String(raw ?? "")
-    .trim()
-    .replace(/^```(?:html)?\s*/i, "")
-    .replace(/\s*```$/i, "")
-    .trim();
-
-export const formatJobDescriptionToIndonesian = async (rawHtml, { apiKey, model = DEFAULT_GEMINI_MODEL } = {}) => {
+export const translateJobDescription = async (rawHtml, { apiKey, model = DEFAULT_GEMINI_MODEL } = {}) => {
   const cleanedInput = String(rawHtml ?? "").trim();
   if (!cleanedInput) return null;
   if (!apiKey) return cleanedInput.slice(0, MAX_RICH_TEXT_LENGTH);
@@ -37,7 +31,7 @@ export const formatJobDescriptionToIndonesian = async (rawHtml, { apiKey, model 
       contents: [
         {
           role: "user",
-          parts: [{ text: cleanedInput.slice(0, 20_000) }],
+          parts: [{ text: cleanedInput.slice(0, MAX_INPUT_LENGTH) }],
         },
       ],
       generationConfig: {
@@ -54,8 +48,11 @@ export const formatJobDescriptionToIndonesian = async (rawHtml, { apiKey, model 
 
   const json = await response.json();
   const output = json?.candidates?.[0]?.content?.parts?.map((p) => p?.text ?? "").join("") ?? "";
-  const formatted = stripCodeFences(output);
+  const formatted = output
+    .trim()
+    .replace(/^```(?:html)?\s*/i, "")
+    .replace(/\s*```$/i, "")
+    .trim();
 
-  if (!formatted) return cleanedInput.slice(0, MAX_RICH_TEXT_LENGTH);
-  return formatted.slice(0, MAX_RICH_TEXT_LENGTH);
+  return (formatted || cleanedInput).slice(0, MAX_RICH_TEXT_LENGTH);
 };

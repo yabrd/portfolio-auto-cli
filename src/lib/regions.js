@@ -1,14 +1,9 @@
 import fs from "node:fs";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { REGIONS_CACHE_FILE } from "./config.js";
+import { normalizeText } from "./shared.js";
 
-const ROOT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const REGIONS_CACHE_FILE = path.join(ROOT_DIR, "data", "regions-cache.json");
 const FETCH_TIMEOUT_MS = 10_000;
-const MAX_RICH_TEXT_LENGTH = 50_000;
-const MAX_TEXT_LENGTH = 191;
-const MAX_URL_LENGTH = 500;
-const MAX_SOURCE_LENGTH = 100;
 
 const PROVINCE_ALIASES = Object.freeze({
   "dki jakarta": "daerah khusus ibukota jakarta",
@@ -65,13 +60,6 @@ const SUBDISTRICT_TO_CITY_ALIASES = Object.freeze({
   ciputat: "kota tangerang selatan",
 });
 
-const normalizeText = (value) =>
-  String(value ?? "")
-    .toLowerCase()
-    .replace(/[.,()]/g, " ")
-    .replace(/\s+/g, " ")
-    .trim();
-
 const stripRegionPrefix = (name) =>
   normalizeText(name).replace(/^(kota administrasi|kabupaten administrasi|kota|kabupaten|kab)\s+/i, "");
 
@@ -85,9 +73,7 @@ export const loadRegionsIndex = async (apiBase) => {
   if (fs.existsSync(REGIONS_CACHE_FILE)) {
     try {
       const cached = JSON.parse(fs.readFileSync(REGIONS_CACHE_FILE, "utf8"));
-      if (Array.isArray(cached?.provinces) && cached.provinces.length > 0) {
-        return cached;
-      }
+      if (Array.isArray(cached?.provinces) && cached.provinces.length > 0) return cached;
     } catch {
       fs.unlinkSync(REGIONS_CACHE_FILE);
     }
@@ -157,14 +143,11 @@ export const resolveRegionFromText = (rawLocation, regionsIndex) => {
 
     for (const target of targets) {
       const targetStripped = stripRegionPrefix(target);
-      const exact = searchPool.find((city) => normalizeText(city.nama) === target);
-      if (exact) {
-        matchedCity = exact;
-        break;
-      }
-      const strippedMatch = searchPool.find((city) => stripRegionPrefix(city.nama) === targetStripped);
-      if (strippedMatch) {
-        matchedCity = strippedMatch;
+      const found =
+        searchPool.find((city) => normalizeText(city.nama) === target) ??
+        searchPool.find((city) => stripRegionPrefix(city.nama) === targetStripped);
+      if (found) {
+        matchedCity = found;
         break;
       }
     }
@@ -193,89 +176,5 @@ export const resolveRegionFromText = (rawLocation, regionsIndex) => {
     city_id: matchedCity?.id ?? null,
     province_name: matchedProvince?.nama ?? null,
     city_name: matchedCity?.nama ?? null,
-  };
-};
-
-const cleanCanonicalUrl = (rawUrl) => {
-  if (!rawUrl || typeof rawUrl !== "string") return null;
-  try {
-    const parsed = new URL(rawUrl.trim());
-    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
-    const clean = `${parsed.origin}${parsed.pathname}`.replace(/\/+$/, "");
-    return clean.slice(0, MAX_URL_LENGTH);
-  } catch {
-    return null;
-  }
-};
-
-const toSafeRichTextHtml = (html, plainText) => {
-  const source = html?.trim();
-  if (source) {
-    return source.slice(0, MAX_RICH_TEXT_LENGTH);
-  }
-  const text = plainText?.trim();
-  if (!text) return null;
-  const paragraphs = text
-    .split(/\n{2,}/)
-    .map((block) => block.trim())
-    .filter(Boolean)
-    .map((block) => `<p>${block.replace(/\n/g, "<br />")}</p>`)
-    .join("");
-  return paragraphs ? paragraphs.slice(0, MAX_RICH_TEXT_LENGTH) : null;
-};
-
-const truncateText = (value, maxLength) => {
-  const trimmed = String(value ?? "").trim();
-  return trimmed ? trimmed.slice(0, maxLength) : null;
-};
-
-export const toApplicationRecord = (item, regionsIndex, defaults = {}) => {
-  const region = resolveRegionFromText(item.location, regionsIndex);
-  const salaryMin = Number.isInteger(item.salary?.min) ? item.salary.min : null;
-  const salaryMax = Number.isInteger(item.salary?.max) ? item.salary.max : salaryMin;
-  const currency = (item.salary?.currency || "IDR").toUpperCase().slice(0, 10);
-
-  const payload = {
-    company_name: truncateText(item.companyName, MAX_TEXT_LENGTH),
-    position: truncateText(item.position, MAX_TEXT_LENGTH),
-    job_url: cleanCanonicalUrl(item.jobUrl),
-    source: truncateText(item.source, MAX_SOURCE_LENGTH),
-    employment_type: item.employmentType || "FULL_TIME",
-    location_type: item.locationType ?? null,
-    province_id: region.province_id,
-    city_id: region.city_id,
-    offered_salary_min: salaryMin,
-    offered_salary_max: salaryMax,
-    expected_salary_min: defaults.expectedSalaryMin ?? null,
-    expected_salary_max: defaults.expectedSalaryMax ?? null,
-    salary_currency: currency,
-    status: item.status || "APPLIED",
-    applied_at: item.appliedDate ?? null,
-    deadline_at: null,
-    company_description: null,
-    job_description: toSafeRichTextHtml(item.jobDescriptionHtml, item.jobDescriptionText),
-    personal_notes: null,
-  };
-
-  return {
-    id: item.id,
-    payload,
-    meta: {
-      source: item.source,
-      jobId: item.jobId ?? null,
-      applicationId: item.applicationId ?? null,
-      statusRaw: item.statusRaw ?? "",
-      appliedText: item.appliedText ?? "",
-      locationRaw: item.location ?? null,
-      resolvedRegion: {
-        province_name: region.province_name,
-        city_name: region.city_name,
-      },
-      salaryText: item.salaryText ?? null,
-      industry: item.industry ?? null,
-      companySize: item.companySize ?? null,
-      recruiter: item.recruiter ?? null,
-      detailsFetchedAt: item.detailsFetchedAt ?? null,
-    },
   };
 };

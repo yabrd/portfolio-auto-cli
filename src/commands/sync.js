@@ -1,12 +1,9 @@
 import fs from "node:fs";
-import path from "node:path";
-import { fileURLToPath } from "node:url";
-import { connectChrome } from "./browser.js";
-import { loadConfig } from "./config.js";
-import { formatJobDescriptionToIndonesian } from "./formatter.js";
+import { connectChrome } from "../lib/browser.js";
+import { LATEST_FILE, loadConfig } from "../lib/config.js";
+import { translateJobDescription } from "../lib/gemini.js";
+import { cleanCanonicalUrl, normalizeText, writeErr, writeOut } from "../lib/shared.js";
 
-const ROOT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const LATEST_FILE = path.join(ROOT_DIR, "data", "latest.json");
 const FETCH_TIMEOUT_MS = 15_000;
 const LINKEDIN_ALLOWED_STAGES = new Set(["applied", "interview"]);
 
@@ -23,32 +20,18 @@ const STATUS_RANK = Object.freeze({
   GHOSTED: 10,
 });
 
-const writeOut = (text = "") => process.stdout.write(`${text}\n`);
-const writeErr = (text = "") => process.stderr.write(`${text}\n`);
-
-const parseArgs = (argv) => ({
+const parseSyncArgs = (argv) => ({
   dryRun: !argv.includes("--apply") || argv.includes("--dry-run"),
   skipTranslate: argv.includes("--no-translate"),
   ws: argv.find((arg) => arg.startsWith("--ws="))?.slice("--ws=".length).trim() ?? null,
 });
 
 const normalizeKeyPart = (value) =>
-  String(value ?? "")
-    .toLowerCase()
-    .replace(/\b(pt|cv|tbk|persero|official|indonesia)\b\.?/g, " ")
+  normalizeText(value)
+    .replace(/\b(pt|cv|tbk|persero|official|indonesia)\b/g, " ")
     .replace(/[^a-z0-9]+/g, " ")
     .replace(/\s+/g, " ")
     .trim();
-
-const normalizeUrlKey = (rawUrl) => {
-  if (!rawUrl || typeof rawUrl !== "string") return null;
-  try {
-    const parsed = new URL(rawUrl.trim());
-    return `${parsed.origin}${parsed.pathname}`.replace(/\/+$/, "").toLowerCase();
-  } catch {
-    return null;
-  }
-};
 
 const extractPortalJobId = (rawUrl) => {
   if (!rawUrl) return null;
@@ -68,10 +51,7 @@ const getAccessTokenFromChrome = async (trackerOrigin, ws) => {
       await page.goto(`${trackerOrigin}/api/health`, { waitUntil: "domcontentloaded" });
 
       const tokenResult = await page.evaluate(async () => {
-        const res = await fetch("/api/auth/refresh", {
-          method: "POST",
-          credentials: "include",
-        });
+        const res = await fetch("/api/auth/refresh", { method: "POST", credentials: "include" });
         const json = await res.json().catch(() => null);
         return {
           ok: res.ok,
@@ -132,29 +112,43 @@ const buildExistingIndex = (existingRows) => {
   const byUrl = new Map();
   const byPortalId = new Map();
   const byCompanyPosition = new Map();
+  const matchedIds = new Set();
 
   for (const row of existingRows) {
-    const urlKey = normalizeUrlKey(row.job_url);
+    const urlKey = cleanCanonicalUrl(row.job_url)?.toLowerCase();
     if (urlKey) byUrl.set(urlKey, row);
 
     const portalId = extractPortalJobId(row.job_url);
     if (portalId) byPortalId.set(portalId, row);
 
     const cpKey = `${normalizeKeyPart(row.company_name)}::${normalizeKeyPart(row.position)}`;
-    if (!byCompanyPosition.has(cpKey)) {
-      byCompanyPosition.set(cpKey, row);
-    }
+    const group = byCompanyPosition.get(cpKey) ?? [];
+    group.push(row);
+    byCompanyPosition.set(cpKey, group);
   }
 
   const findMatch = (record) => {
-    const urlKey = normalizeUrlKey(record.payload.job_url);
-    if (urlKey && byUrl.has(urlKey)) return byUrl.get(urlKey);
+    const urlKey = cleanCanonicalUrl(record.payload.job_url)?.toLowerCase();
+    if (urlKey && byUrl.has(urlKey)) {
+      const hit = byUrl.get(urlKey);
+      matchedIds.add(hit.id);
+      return hit;
+    }
 
     const portalId = extractPortalJobId(record.payload.job_url);
-    if (portalId && byPortalId.has(portalId)) return byPortalId.get(portalId);
+    if (portalId && byPortalId.has(portalId)) {
+      const hit = byPortalId.get(portalId);
+      matchedIds.add(hit.id);
+      return hit;
+    }
 
     const cpKey = `${normalizeKeyPart(record.payload.company_name)}::${normalizeKeyPart(record.payload.position)}`;
-    if (byCompanyPosition.has(cpKey)) return byCompanyPosition.get(cpKey);
+    const candidates = byCompanyPosition.get(cpKey);
+    if (candidates?.length) {
+      const hit = candidates.find((row) => !matchedIds.has(row.id)) ?? candidates[0];
+      matchedIds.add(hit.id);
+      return hit;
+    }
 
     return null;
   };
@@ -164,9 +158,7 @@ const buildExistingIndex = (existingRows) => {
 
 const shouldUpdateStatus = (existingStatus, incomingStatus) => {
   if (!incomingStatus || existingStatus === incomingStatus) return false;
-  const currentRank = STATUS_RANK[existingStatus] ?? 0;
-  const incomingRank = STATUS_RANK[incomingStatus] ?? 0;
-  return incomingRank > currentRank;
+  return (STATUS_RANK[incomingStatus] ?? 0) > (STATUS_RANK[existingStatus] ?? 0);
 };
 
 const shouldUpgradeJobUrl = (existingUrl, incomingUrl) => {
@@ -176,15 +168,14 @@ const shouldUpgradeJobUrl = (existingUrl, incomingUrl) => {
 };
 
 const isEligibleForSync = (record) => {
-  const source = (record.payload?.source ?? "").toLowerCase();
-  if (source === "linkedin") {
+  if ((record.payload?.source ?? "").toLowerCase() === "linkedin") {
     return LINKEDIN_ALLOWED_STAGES.has((record.meta?.statusRaw ?? "").toLowerCase());
   }
   return true;
 };
 
-const main = async () => {
-  const { dryRun, skipTranslate, ws } = parseArgs(process.argv.slice(2));
+export const runSyncCommand = async (argv) => {
+  const { dryRun, skipTranslate, ws } = parseSyncArgs(argv);
   const config = loadConfig();
 
   if (!config.trackerOrigin || !config.trackerApiBase) {
@@ -218,17 +209,15 @@ const main = async () => {
       continue;
     }
 
-    const statusNeedsUpdate = shouldUpdateStatus(matched.status, record.payload.status);
-    const urlNeedsUpdate = shouldUpgradeJobUrl(matched.job_url, record.payload.job_url);
-    if (statusNeedsUpdate || urlNeedsUpdate) {
-      const patch = {};
-      if (statusNeedsUpdate) patch.status = record.payload.status;
-      if (urlNeedsUpdate) patch.job_url = record.payload.job_url;
-      toUpdate.push({ record, existing: matched, patch });
-      continue;
-    }
+    const patch = {};
+    if (shouldUpdateStatus(matched.status, record.payload.status)) patch.status = record.payload.status;
+    if (shouldUpgradeJobUrl(matched.job_url, record.payload.job_url)) patch.job_url = record.payload.job_url;
 
-    skipped.push({ record, existing: matched });
+    if (Object.keys(patch).length > 0) {
+      toUpdate.push({ record, existing: matched, patch });
+    } else {
+      skipped.push({ record, existing: matched });
+    }
   }
 
   writeOut("");
@@ -277,7 +266,7 @@ const main = async () => {
     if (!skipTranslate && nextPayload.job_description && config.geminiApiKey) {
       writeOut(`  [Translate ${idx + 1}/${toCreate.length}] ${nextPayload.position} @ ${nextPayload.company_name}...`);
       try {
-        nextPayload.job_description = await formatJobDescriptionToIndonesian(nextPayload.job_description, {
+        nextPayload.job_description = await translateJobDescription(nextPayload.job_description, {
           apiKey: config.geminiApiKey,
           model: config.geminiModel,
         });
@@ -308,8 +297,3 @@ const main = async () => {
 
   writeOut(`\nSinkronisasi selesai: ${createdCount} dibuat, ${updatedCount} diperbarui, ${skipped.length} dilewati.`);
 };
-
-main().catch((error) => {
-  writeErr(`[ERROR] ${error?.message ?? String(error)}`);
-  process.exit(1);
-});
