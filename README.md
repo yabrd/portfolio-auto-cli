@@ -15,8 +15,8 @@ CLI lokal berbasis **Node.js + `puppeteer-core` (Chrome DevTools Protocol)** unt
 - **Auto-Mapping Wilayah Indonesia (`province_id` / `city_id`):** Jika `TRACKER_ORIGIN` dikonfigurasi dan menyediakan endpoint `/api/regions`, lokasi teks otomatis dipetakan ke ID provinsi & kabupaten/kota Kemendagri (di-cache di `data/regions-cache.json`).
 - **Sinkronisasi Anti-Duplikat (`sync:dry` & `sync`):**
   - Pencocokan 3 lapis: URL kanonik -> ID lowongan per portal -> pasangan `company_name + position` ter-normalisasi.
-  - Status di tracker tidak pernah diturunkan mundur (hanya maju, misal `APPLIED -> SCREENING` atau `APPLIED -> REJECTED`), dan deskripsi lama tidak ditimpa saat update status.
-  - Loker **baru** opsional diterjemahkan & dirapikan ke HTML Bahasa Indonesia standar melalui **Google Gemini API**.
+  - Status di tracker tidak pernah diturunkan mundur (hanya maju, misal `APPLIED -> SCREENING` atau `APPLIED -> REJECTED`), deskripsi lama tidak ditimpa, dan deskripsi yang masih kosong otomatis di-backfill dari `latest.json`.
+  - Loker **baru** dan backfill deskripsi kosong opsional diterjemahkan & dirapikan ke HTML Bahasa Indonesia standar melalui **Google Gemini API** dengan auto-failover multi-key dari `gemini-keys.json`.
   - LinkedIn hanya disinkronkan jika sudah berada pada stage `applied` atau `interview`.
 
 ---
@@ -50,10 +50,27 @@ Isi variabel sesuai kebutuhan di `.env`:
 | `TRACKER_API_BASE` | Opsional | Override base URL API (default: `${TRACKER_ORIGIN}/api`) |
 | `TRACKER_TOKEN` | Opsional | Bearer token manual; jika kosong otomatis mengambil via sesi Chrome |
 | `CHROME_WS_URL` | Opsional | Override WebSocket CDP; jika kosong auto-detect dari `DevToolsActivePort` |
-| `GEMINI_API_KEY` | Opsional | API Key Google AI Studio untuk auto-translate & format deskripsi loker baru |
-| `GEMINI_MODEL` | Opsional | Model Gemini (default: `gemini-flash-lite-latest`) |
+| `GEMINI_KEYS_FILE` | Opsional | Override path file JSON daftar Gemini API key (default: `gemini-keys.json`) |
 | `EXPECTED_SALARY_MIN` | Opsional | Default ekspektasi gaji minimal IDR saat create (default: `7000000`) |
 | `EXPECTED_SALARY_MAX` | Opsional | Default ekspektasi gaji maksimal IDR saat create (default: `8000000`) |
+
+Untuk mengaktifkan auto-translate dengan rotasi multi-key Gemini, salin `gemini-keys.example.json` menjadi `gemini-keys.json` lalu isi daftar key:
+
+```bash
+cp gemini-keys.example.json gemini-keys.json
+```
+
+```json
+{
+  "model": "gemini-flash-lite-latest",
+  "keys": [
+    { "label": "akun-1", "apiKey": "AIzaSy..." },
+    { "label": "akun-2", "apiKey": "AIzaSy..." }
+  ]
+}
+```
+
+Jika satu key mencapai batas kuota (`429`) atau tidak valid (`401`/`403`), CLI otomatis berpindah ke key berikutnya tanpa mengulang key yang sudah habis pada sesi yang sama. Jika seluruh key habis, CLI akan berhenti sementara dan memberi pilihan untuk menambah key baru lalu menekan `Enter` (reload & lanjut), `F` (lanjut pakai deskripsi asli), atau `Esc`/`Backspace` (berhenti).
 
 ---
 
@@ -158,5 +175,5 @@ Seluruh data hasil tarik disimpan secara lokal di `data/latest.json` (otomatis d
 
 ## Privasi & Keamanan
 
-- Folder `data/` (berisi riwayat lamaran pribadi `latest.json` & `regions-cache.json`) dan berkas `.env` **wajib tetap berada di `.gitignore`** agar tidak pernah ter-commit ke repositori publik.
+- Folder `data/` (berisi riwayat lamaran pribadi `latest.json` & `regions-cache.json`), berkas `.env`, dan `gemini-keys.json` **wajib tetap berada di `.gitignore`** agar tidak pernah ter-commit ke repositori publik.
 - CLI hanya membuka tab sementara di Chrome lokal lalu menutup tab tersebut dan memanggil `browser.disconnect()` tanpa menutup browser kamu.

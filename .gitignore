@@ -4,6 +4,7 @@ data/
 .env
 .env.*
 !.env.example
+gemini-keys.json
 
 *.log
 npm-debug.log*

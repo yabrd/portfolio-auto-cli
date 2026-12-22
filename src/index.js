@@ -37,7 +37,8 @@ const printHelp = () => {
     `${BOLD}4. Prasyarat Singkat${RESET}`,
     `  - Buka Google Chrome & aktifkan Remote Debugging di ${CYAN}chrome://inspect/#remote-debugging${RESET}`,
     `  - Pastikan sudah login di Glints / Jobstreet / LinkedIn (dan tracker jika pakai sync)`,
-    `  - Salin ${YELLOW}.env.example${RESET} -> ${YELLOW}.env${RESET} untuk mengatur TRACKER_ORIGIN & GEMINI_API_KEY`,
+    `  - Salin ${YELLOW}.env.example${RESET} -> ${YELLOW}.env${RESET} untuk mengatur TRACKER_ORIGIN`,
+    `  - Salin ${YELLOW}gemini-keys.example.json${RESET} -> ${YELLOW}gemini-keys.json${RESET} untuk multi-key auto-translate Gemini`,
     "",
   ];
   writeOut(lines.join("\n"));
@@ -65,6 +66,10 @@ const main = async () => {
 };
 
 main().catch((error) => {
+  if (error?.code === "USER_CANCELLED") {
+    writeOut("Dibatalkan.");
+    process.exit(0);
+  }
   writeErr(`[ERROR] ${error?.message ?? String(error)}`);
   process.exit(1);
 });

@@ -123,7 +123,7 @@ const extractJobDetail = async (page, jobUrl) => {
       recruiter: raw.recruiter,
       jobDescriptionHtml: raw.jobDescriptionHtml,
       jobDescriptionText: raw.jobDescriptionText,
-      detailsFetchedAt: new Date().toISOString(),
+      detailsFetchedAt: raw.jobDescriptionHtml || raw.jobDescriptionText ? new Date().toISOString() : null,
     };
   } catch (error) {
     return {

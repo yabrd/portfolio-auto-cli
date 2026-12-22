@@ -160,6 +160,9 @@ const extractJobDetail = async (page, jobId) => {
     const address = ld?.jobLocation?.address;
     const locationParts = [address?.addressLocality, address?.addressRegion].filter(Boolean);
 
+    const jobDescriptionHtml = ld?.description ?? raw.jobDescriptionHtmlDom ?? null;
+    const jobDescriptionText = raw.jobDescriptionTextDom ?? null;
+
     return {
       jobUrl: raw.finalUrl,
       employmentType: normalizeEmploymentType(ld?.employmentType) ?? normalizeEmploymentType(raw.overviewText),
@@ -170,9 +173,9 @@ const extractJobDetail = async (page, jobId) => {
       industry: ld?.industry ?? raw.companyMeta?.[0] ?? null,
       companySize: raw.companyMeta?.[1] ?? null,
       recruiter: raw.recruiterName ? { name: raw.recruiterName, activity: raw.recruiterActivity } : null,
-      jobDescriptionHtml: ld?.description ?? raw.jobDescriptionHtmlDom ?? null,
-      jobDescriptionText: raw.jobDescriptionTextDom ?? null,
-      detailsFetchedAt: new Date().toISOString(),
+      jobDescriptionHtml,
+      jobDescriptionText,
+      detailsFetchedAt: jobDescriptionHtml || jobDescriptionText ? new Date().toISOString() : null,
     };
   } catch (error) {
     return {

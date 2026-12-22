@@ -1,3 +1,4 @@
+import readline from "node:readline";
 import { MAX_URL_LENGTH } from "./config.js";
 
 const EMPLOYMENT_TYPE_MAP = Object.freeze({
@@ -26,6 +27,42 @@ export const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 export const writeOut = (text = "") => process.stdout.write(`${text}\n`);
 export const writeErr = (text = "") => process.stderr.write(`${text}\n`);
+
+export const createCodedError = (message, code) => {
+  const error = new Error(message);
+  error.code = code;
+  return error;
+};
+
+export const waitForKeypress = (mapKey) =>
+  new Promise((resolve) => {
+    const { stdin } = process;
+    const prevRawMode = Boolean(stdin.isRaw);
+
+    readline.emitKeypressEvents(stdin);
+    if (typeof stdin.setRawMode === "function") {
+      stdin.setRawMode(true);
+    }
+    stdin.resume();
+
+    const finish = (result) => {
+      stdin.off("keypress", onKeypress);
+      if (typeof stdin.setRawMode === "function") {
+        stdin.setRawMode(prevRawMode);
+      }
+      stdin.pause();
+      resolve(result);
+    };
+
+    const onKeypress = (str, key) => {
+      const action = mapKey(str, key);
+      if (action !== undefined) {
+        finish(action);
+      }
+    };
+
+    stdin.on("keypress", onKeypress);
+  });
 
 export const normalizeText = (value) =>
   String(value ?? "")

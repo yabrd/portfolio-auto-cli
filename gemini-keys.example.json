@@ -1,0 +1,13 @@
+{
+  "model": "gemini-flash-lite-latest",
+  "keys": [
+    {
+      "label": "akun-1",
+      "apiKey": "AIzaSy_GANTI_DENGAN_KEY_1"
+    },
+    {
+      "label": "akun-2",
+      "apiKey": "AIzaSy_GANTI_DENGAN_KEY_2"
+    }
+  ]
+}

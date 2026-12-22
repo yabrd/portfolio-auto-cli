@@ -1,8 +1,9 @@
 import fs from "node:fs";
+import path from "node:path";
 import { connectChrome } from "../lib/browser.js";
 import { LATEST_FILE, loadConfig } from "../lib/config.js";
-import { translateJobDescription } from "../lib/gemini.js";
-import { cleanCanonicalUrl, normalizeText, writeErr, writeOut } from "../lib/shared.js";
+import { createGeminiTranslator } from "../lib/gemini.js";
+import { cleanCanonicalUrl, normalizeText, waitForKeypress, writeErr, writeOut } from "../lib/shared.js";
 
 const FETCH_TIMEOUT_MS = 15_000;
 const LINKEDIN_ALLOWED_STAGES = new Set(["applied", "interview"]);
@@ -101,7 +102,7 @@ const fetchAllExistingApplications = async (apiBase, token) => {
     const json = await trackerFetch(apiBase, token, `/job-applications?page=${page}&limit=100`);
     const rows = Array.isArray(json?.data) ? json.data : [];
     all.push(...rows);
-    totalPages = Number(json?.meta?.total_pages) || 1;
+    totalPages = Number(json?.meta?.totalPages ?? json?.meta?.total_pages) || 1;
     page += 1;
   }
 
@@ -167,6 +168,59 @@ const shouldUpgradeJobUrl = (existingUrl, incomingUrl) => {
   return existingUrl.includes("/user/applications/") && incomingUrl.includes("/opportunities/jobs/");
 };
 
+const shouldBackfillDescription = (existingDescription, incomingDescription) =>
+  !String(existingDescription ?? "").trim() && Boolean(String(incomingDescription ?? "").trim());
+
+const formatPatchChanges = (patch, existing) =>
+  Object.entries(patch)
+    .map(([key, value]) => {
+      if (key === "job_description") {
+        return `job_description: kosong -> diisi (${String(value ?? "").length} karakter)`;
+      }
+      return `${key}: ${existing[key] ?? "-"} -> ${value}`;
+    })
+    .join(", ");
+
+const formatAppliedPatch = (patch) =>
+  Object.entries(patch)
+    .map(([key, value]) => (key === "job_description" ? "job_description=diisi" : `${key}=${value}`))
+    .join(", ");
+
+const promptAllKeysExhausted = async ({ keysFile, totalKeys, disabledCount }) => {
+  if (!process.stdin.isTTY) {
+    writeErr("  [WARN] Semua Gemini API key habis/tidak valid (non-TTY), sisa loker memakai deskripsi asli.");
+    return "fallback";
+  }
+
+  writeOut("");
+  writeOut(`[!] Semua Gemini API key di ${path.basename(keysFile)} habis atau tidak valid (${disabledCount}/${totalKeys} key).`);
+  writeOut(`    File: ${keysFile}`);
+  writeOut("    - Tambahkan key baru di file tersebut lalu tekan [Enter] untuk reload & lanjut");
+  writeOut("    - Tekan [F] untuk lanjut simpan sisa loker pakai deskripsi asli (tanpa translate)");
+  writeOut("    - Tekan [Esc] / [Backspace] untuk berhenti (sisa loker bisa di-sync ulang nanti)");
+
+  return waitForKeypress((str, key) => {
+    if (key?.name === "return" || key?.name === "enter" || str === "\r" || str === "\n") {
+      return "reload";
+    }
+    if (key?.name === "f" || str === "f" || str === "F") {
+      return "fallback";
+    }
+    if (
+      key?.name === "escape" ||
+      key?.name === "backspace" ||
+      (key?.ctrl && key?.name === "c") ||
+      str === "\x1b" ||
+      str === "\b" ||
+      str === "\x7f" ||
+      str === "\x03"
+    ) {
+      return "cancel";
+    }
+    return undefined;
+  });
+};
+
 const isEligibleForSync = (record) => {
   if ((record.payload?.source ?? "").toLowerCase() === "linkedin") {
     return LINKEDIN_ALLOWED_STAGES.has((record.meta?.statusRaw ?? "").toLowerCase());
@@ -212,6 +266,9 @@ export const runSyncCommand = async (argv) => {
     const patch = {};
     if (shouldUpdateStatus(matched.status, record.payload.status)) patch.status = record.payload.status;
     if (shouldUpgradeJobUrl(matched.job_url, record.payload.job_url)) patch.job_url = record.payload.job_url;
+    if (shouldBackfillDescription(matched.job_description, record.payload.job_description)) {
+      patch.job_description = record.payload.job_description;
+    }
 
     if (Object.keys(patch).length > 0) {
       toUpdate.push({ record, existing: matched, patch });
@@ -220,12 +277,16 @@ export const runSyncCommand = async (argv) => {
     }
   }
 
+  const backfillCount = toUpdate.filter(({ patch }) => Boolean(patch.job_description)).length;
+
   writeOut("");
   writeOut("=== Rencana Sinkronisasi ===");
   writeOut(`- Total eksisting di tracker: ${existingRows.length}`);
   writeOut(`- Kandidat dari latest.json: ${eligible.length} (${filteredOut} LinkedIn belum dilamar diabaikan)`);
   writeOut(`- [CREATE] Loker baru: ${toCreate.length}`);
-  writeOut(`- [UPDATE] Perubahan status/URL: ${toUpdate.length}`);
+  writeOut(
+    `- [UPDATE] Perubahan status/URL/deskripsi: ${toUpdate.length}${backfillCount > 0 ? ` (${backfillCount} backfill deskripsi kosong)` : ""}`
+  );
   writeOut(`- [SKIP] Sudah sinkron: ${skipped.length}`);
 
   if (toCreate.length > 0) {
@@ -239,10 +300,9 @@ export const runSyncCommand = async (argv) => {
   if (toUpdate.length > 0) {
     writeOut("\n[~] Akan Diperbarui (UPDATE):");
     for (const { record, existing, patch } of toUpdate) {
-      const changes = Object.entries(patch)
-        .map(([k, v]) => `${k}: ${existing[k] ?? "-"} -> ${v}`)
-        .join(", ");
-      writeOut(`  - [${record.payload.source}] ${existing.position} @ ${existing.company_name}: ${changes}`);
+      writeOut(
+        `  - [${record.payload.source}] ${existing.position} @ ${existing.company_name}: ${formatPatchChanges(patch, existing)}`
+      );
     }
   }
 
@@ -251,11 +311,51 @@ export const runSyncCommand = async (argv) => {
     return;
   }
 
+  const translator = skipTranslate
+    ? null
+    : createGeminiTranslator({
+        keysFile: config.geminiKeysFile,
+        onLog: writeOut,
+        onWarn: writeErr,
+        onAllKeysExhausted: promptAllKeysExhausted,
+      });
+
+  if (translator?.hasConfigError) {
+    throw new Error(`Format ${translator.keysFile} tidak valid: ${translator.configError}`);
+  }
+
+  if (translator && !translator.hasKeys) {
+    writeErr(
+      `[WARN] ${translator.keysFile} belum ada atau belum berisi API key valid. Salin gemini-keys.example.json -> gemini-keys.json. Lanjut memakai deskripsi asli.`
+    );
+  } else if (translator?.hasKeys) {
+    writeOut(
+      `Gemini auto-translate aktif (${translator.keyCount} key dari ${path.basename(translator.keysFile)}, model: ${translator.defaultModel}).`
+    );
+  }
+
+  const totalTranslateJobs =
+    toCreate.filter((item) => Boolean(item.payload.job_description)).length + backfillCount;
+  let translateProgress = 0;
+  let translatedCount = 0;
+  let fallbackDescCount = 0;
   let createdCount = 0;
   let updatedCount = 0;
 
-  for (let idx = 0; idx < toCreate.length; idx += 1) {
-    const record = toCreate[idx];
+  const maybeTranslateDescription = async (rawDescription, label) => {
+    if (!rawDescription || !translator?.hasKeys) return rawDescription;
+    translateProgress += 1;
+    writeOut(`  [Translate ${translateProgress}/${totalTranslateJobs}] ${label}...`);
+    const result = await translator.translate(rawDescription);
+    if (result.translated) {
+      translatedCount += 1;
+    } else if (result.html) {
+      fallbackDescCount += 1;
+    }
+    return result.html;
+  };
+
+  for (const record of toCreate) {
     const nextPayload = {
       ...record.payload,
       expected_salary_min: config.expectedSalaryMin,
@@ -263,16 +363,11 @@ export const runSyncCommand = async (argv) => {
       company_description: null,
     };
 
-    if (!skipTranslate && nextPayload.job_description && config.geminiApiKey) {
-      writeOut(`  [Translate ${idx + 1}/${toCreate.length}] ${nextPayload.position} @ ${nextPayload.company_name}...`);
-      try {
-        nextPayload.job_description = await translateJobDescription(nextPayload.job_description, {
-          apiKey: config.geminiApiKey,
-          model: config.geminiModel,
-        });
-      } catch (error) {
-        writeErr(`  [WARN] Translate gagal, pakai deskripsi asli: ${error?.message ?? String(error)}`);
-      }
+    if (nextPayload.job_description) {
+      nextPayload.job_description = await maybeTranslateDescription(
+        nextPayload.job_description,
+        `${nextPayload.position} @ ${nextPayload.company_name}`
+      );
     }
 
     await trackerFetch(config.trackerApiBase, token, "/job-applications", {
@@ -284,16 +379,27 @@ export const runSyncCommand = async (argv) => {
   }
 
   for (const { existing, patch } of toUpdate) {
+    const nextPatch = { ...patch };
+    if (nextPatch.job_description) {
+      nextPatch.job_description = await maybeTranslateDescription(
+        nextPatch.job_description,
+        `[Backfill] ${existing.position} @ ${existing.company_name}`
+      );
+    }
+
     await trackerFetch(config.trackerApiBase, token, `/job-applications/${existing.id}`, {
       method: "PATCH",
-      body: JSON.stringify(patch),
+      body: JSON.stringify(nextPatch),
     });
     updatedCount += 1;
-    const summary = Object.entries(patch)
-      .map(([k, v]) => `${k}=${v}`)
-      .join(", ");
-    writeOut(`  [UPDATED] ${existing.position} @ ${existing.company_name} (${summary})`);
+    writeOut(`  [UPDATED] ${existing.position} @ ${existing.company_name} (${formatAppliedPatch(nextPatch)})`);
   }
 
-  writeOut(`\nSinkronisasi selesai: ${createdCount} dibuat, ${updatedCount} diperbarui, ${skipped.length} dilewati.`);
+  const translateSummary =
+    translator?.hasKeys && totalTranslateJobs > 0
+      ? ` | Translate: ${translatedCount} berhasil, ${fallbackDescCount} deskripsi asli`
+      : "";
+  writeOut(
+    `\nSinkronisasi selesai: ${createdCount} dibuat, ${updatedCount} diperbarui, ${skipped.length} dilewati.${translateSummary}`
+  );
 };
